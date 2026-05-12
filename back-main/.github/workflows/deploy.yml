@@ -1,0 +1,92 @@
+name: CI/CD Backend - Build, Push & Deploy
+
+on:
+  push:
+    branches:
+      - deploy   # Se activa solo cuando se hace push a la rama deploy
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      # 1. Clonar el código del repositorio
+      - name: Checkout código
+        uses: actions/checkout@v4
+
+      # 2. Autenticarse en Docker Hub con las credenciales almacenadas en secrets
+      - name: Login en Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_TOKEN }}
+
+      # 3. Construir la imagen Docker y publicarla en Docker Hub
+      - name: Build y Push imagen backend
+        uses: docker/build-push-action@v5
+        with:
+          context: ./back-main
+          dockerfile: ./back-main/Dockerfile
+          push: true
+          tags: ${{ secrets.DOCKER_USERNAME }}/back-innovatech:latest
+
+      # 4. Conectarse a EC2-BACK via ProxyJump por EC2-FRONT y actualizar el contenedor
+      - name: Deploy en EC2 Backend via SSH ProxyJump
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.EC2_BACK_PRIVATE_IP }}
+          username: ec2-user
+          key: ${{ secrets.EC2_SSH_KEY }}
+          proxy_host: ${{ secrets.EC2_FRONT_HOST }}
+          proxy_username: ec2-user
+          proxy_key: ${{ secrets.EC2_SSH_KEY }}
+          script: |
+            # Crear red Docker si no existe
+            docker network create innovatech_net || true
+
+            # Detener y eliminar contenedores anteriores
+            docker stop backend_innovatech db_innovatech || true
+            docker rm backend_innovatech db_innovatech || true
+
+            # Levantar MySQL
+            docker run -d \
+              --name db_innovatech \
+              --network innovatech_net \
+              --restart unless-stopped \
+              -e MYSQL_ROOT_PASSWORD=Innovatech2026! \
+              -e MYSQL_DATABASE=proyecto_db \
+              -v db_data:/var/lib/mysql \
+              mysql:8.0
+
+            # Esperar que MySQL acepte conexiones
+            for i in $(seq 1 30); do
+              docker exec db_innovatech mysqladmin ping -uroot -pInnovatech2026! --silent 2>/dev/null && break
+              sleep 2
+            done
+
+            # Crear tabla si no existe (idempotente)
+            docker exec db_innovatech mysql -uroot -pInnovatech2026! -e "
+              USE proyecto_db;
+              CREATE TABLE IF NOT EXISTS usuarios (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                nombre VARCHAR(100) NOT NULL,
+                email VARCHAR(150) NOT NULL UNIQUE,
+                edad INT NULL,
+                fecha_creacion TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                fecha_actualizacion TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                estado ENUM('activo','inactivo') DEFAULT 'activo'
+              ) ENGINE=InnoDB;
+            " 2>/dev/null || true
+
+            # Descargar y levantar el backend
+            docker pull ${{ secrets.DOCKER_USERNAME }}/back-innovatech:latest
+            docker run -d \
+              --name backend_innovatech \
+              --network innovatech_net \
+              --restart unless-stopped \
+              --env-file /home/ec2-user/.env \
+              -p 3000:3000 \
+              ${{ secrets.DOCKER_USERNAME }}/back-innovatech:latest
+
+            # Limpiar imágenes antiguas
+            docker image prune -f
