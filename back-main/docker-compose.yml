@@ -1,0 +1,54 @@
+version: "3.9"
+
+services:
+
+  # ── Base de datos MySQL ──────────────────────────────────────
+  db:
+    image: mysql:8.0
+    container_name: db_innovatech
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD}
+      MYSQL_DATABASE: ${DB_NAME}
+      MYSQL_USER: ${DB_USER}
+      MYSQL_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      # named volume: Docker gestiona la ubicación, persiste datos entre reinicios
+      - db_data:/var/lib/mysql
+    ports:
+      - "3306:3306"
+    networks:
+      - backend_net
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${DB_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── API Backend Node.js/Express ──────────────────────────────
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: backend_innovatech
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "3000:3000"
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - backend_net
+
+volumes:
+  # Named volume elegido sobre bind mount porque:
+  # - Docker gestiona el ciclo de vida automáticamente
+  # - Portabilidad entre sistemas operativos
+  # - Mejor rendimiento en Linux
+  # - Persiste aunque se elimine el contenedor
+  db_data:
+
+networks:
+  backend_net:
+    driver: bridge
